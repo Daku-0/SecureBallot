@@ -1,0 +1,95 @@
+@startuml
+' Patrón Template Method aplicado a la importación tabular (implementación real:
+' backend/importacion/importacion-tabular.js, importacion-padron.js e importacion-estructura.js;
+' clientes: backend/servicios/votantes.js y backend/servicios/estructura.js)
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+title Patrón Template Method: importación del padrón y de la estructura en SecureBallot
+
+abstract class ImportacionTabular <<AbstractClass>> {
+  # bd
+  # auditoria : Auditoria
+  # elecciones : ServicioElecciones
+  # eventos : PublicadorEventosEleccion
+  + importar(eleccionId, filas, opciones, identidad) <<método plantilla, no se redefine>>
+  # autorizar(eleccionId, identidad) : eleccion
+  # verificarEleccion(eleccion) <<gancho>>
+  # prepararAnalisis(eleccion, opciones) : contexto <<gancho>>
+  # {abstract} permiso() : {operacion, descripcion}
+  # {abstract} validarLote(filas)
+  # {abstract} validarFila(fila, indice, contexto, opciones)
+  # {abstract} armarResumen(detalle, filas)
+  # {abstract} admiteGuardar(resumen, opciones) : boolean
+  # {abstract} guardar(eleccion, detalle, opciones) : object
+  # {abstract} mensajeAuditoria() : string
+  # {abstract} datosAuditoria({resumen, guardado, filas})
+  # {abstract} origen() : string
+}
+
+class ImportacionPadron <<ConcreteClass>> {
+  - validarVotante : (fila, indice) => {datos, errores}
+  - indiceMesas : (eleccionId) => indice
+  # permiso() : editarPadron
+  # validarLote(filas) : 400 sin filas / 413 > 50000
+  # prepararAnalisis(eleccion) : índice, existentes, vistos
+  # validarFila() : NUEVO | ACTUALIZAR | OMITIR | ERROR
+  # armarResumen() : totales, filasConError, muestra
+  # admiteGuardar() : 422 salvo omitirErrores
+  # guardar() : inserta / actualiza votantes
+  # mensajeAuditoria() : "Padron importado"
+  # datosAuditoria() : totales
+  # origen() : "padron"
+}
+
+class ImportacionEstructura <<ConcreteClass>> {
+  - maxMesasPorLote : number
+  # permiso() : editarEstructura
+  # verificarEleccion(eleccion) : 409 MODALIDAD_INCOMPATIBLE
+  # validarLote(filas) : 400 fuera de 1..20000
+  # validarFila() : {pasos, mesas} | {fila, error}
+  # armarResumen() : filas, validas, errores, mesas
+  # admiteGuardar() : false si hay errores
+  # guardar() : nodos y mesas → {mesasCreadas}
+  # mensajeAuditoria() : "Estructura importada"
+  # datosAuditoria() : {filas, mesasCreadas}
+  # origen() : "estructura"
+}
+
+class ServicioVotantes <<Client>> {
+  + importacion : ImportacionPadron
+  + importar(id, filas, opciones, identidad)
+  - #validar(fila, indice)
+  - #indiceMesas(eleccionId)
+}
+class ServicioEstructura <<Client>> {
+  + importacion : ImportacionEstructura
+  + importar(id, filas, opciones, identidad)
+}
+class Auditoria <<Singleton: LoggerCentralizado>>
+class PublicadorEventosEleccion <<Observer: Subject>>
+class ServicioElecciones {
+  + contextoOperador(id, identidad)
+}
+
+ImportacionTabular <|-- ImportacionPadron
+ImportacionTabular <|-- ImportacionEstructura
+ServicioVotantes *--> ImportacionPadron : crea y delega
+ServicioEstructura *--> ImportacionEstructura : crea y delega
+ImportacionPadron ..> ServicioVotantes : validarVotante / indiceMesas\n(los usan también crear y editar)
+ImportacionTabular --> ServicioElecciones : autorizar()
+ImportacionTabular --> Auditoria : registrar()
+ImportacionTabular --> PublicadorEventosEleccion : notificar(CONFIGURACION_MODIFICADA)
+
+note right of ImportacionTabular
+  importar(), dentro de una sola transacción:
+   1. autorizar (contexto, permiso, editable)
+   2. verificarEleccion   3. validarLote
+   4. prepararAnalisis    5. validarFila × fila
+   6. armarResumen
+   7. sin confirmar → vista previa (no guarda, no audita, no notifica)
+   8. admiteGuardar → si no, vista previa
+   9. guardar   10. auditar   11. notificar
+  12. {resumen, guardado, confirmada: true}
+  El constructor rechaza toda subclase que redefina importar().
+end note
+@enduml

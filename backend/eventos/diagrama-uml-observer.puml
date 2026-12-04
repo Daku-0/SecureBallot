@@ -1,0 +1,73 @@
+@startuml
+' Patrón Observer aplicado a los eventos de la elección (implementación real:
+' backend/eventos/publicador-eventos.js y backend/eventos/observadores.js)
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+title Patrón Observer: eventos de la elección en SecureBallot
+
+class PublicadorEventosEleccion <<Subject>> {
+  - suscripciones : Map<tipo, ObservadorEleccion[]>
+  - profundidad : number
+  + suscribir(tipo, observador) : () => void
+  + desuscribir(tipo, observador)
+  + observadores(tipo) : ObservadorEleccion[]
+  + notificar(evento)
+}
+
+abstract class ObservadorEleccion <<Observer>> {
+  + actualizar(evento)
+}
+
+class InvalidadorRevision <<ConcreteObserver>> {
+  + actualizar(evento)
+}
+class CierreAutomaticoEleccion <<ConcreteObserver>> {
+  + actualizar(evento)
+}
+
+class "Evento" as Evento <<inmutable>> {
+  + tipo : CONFIGURACION_MODIFICADA | MESA_CERRADA
+  + eleccion : object
+  + datos : object
+}
+class "crearEvento(tipo, eleccion, datos)" as Fabrica <<función>>
+
+class ServicioElecciones <<publica / reacciona>> {
+  + actualizar()
+  + cerrarSiNoQuedanMesas(eleccionId)
+}
+class ServicioEstructura <<publica>>
+class ServicioCandidatos <<publica>>
+class ServicioVotantes <<publica>>
+class ServicioVotacion <<publica>> {
+  + cerrarMesa()
+}
+class "invalidarRevision()" as Invalidar <<comun.js>>
+class CicloVidaEleccion <<State: Context>>
+class "crearServicios()" as Raiz <<raíz de composición>>
+
+ObservadorEleccion <|-- InvalidadorRevision
+ObservadorEleccion <|-- CierreAutomaticoEleccion
+PublicadorEventosEleccion o--> "*" ObservadorEleccion : suscritos por tipo
+PublicadorEventosEleccion ..> Evento : notifica
+Fabrica ..> Evento : crea
+
+ServicioElecciones ..> PublicadorEventosEleccion : notificar(CONFIGURACION_MODIFICADA)
+ServicioEstructura ..> PublicadorEventosEleccion : notificar(CONFIGURACION_MODIFICADA)
+ServicioCandidatos ..> PublicadorEventosEleccion : notificar(CONFIGURACION_MODIFICADA)
+ServicioVotantes ..> PublicadorEventosEleccion : notificar(CONFIGURACION_MODIFICADA)
+ServicioVotacion ..> PublicadorEventosEleccion : notificar(MESA_CERRADA)
+
+InvalidadorRevision --> Invalidar
+Invalidar --> CicloVidaEleccion : alModificarConfiguracion()
+CierreAutomaticoEleccion --> ServicioElecciones : cerrarSiNoQuedanMesas()
+
+Raiz ..> PublicadorEventosEleccion : crea y suscribe una vez
+
+note bottom of PublicadorEventosEleccion
+  Notificación síncrona, en orden de suscripción y
+  dentro de la transacción de la operación: si un
+  observador falla, la operación completa se revierte.
+  Sin suscripciones duplicadas; reentrada limitada.
+end note
+@enduml

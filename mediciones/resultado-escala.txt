@@ -1,0 +1,21 @@
+
+SecureBallot · medición de escala (AMD Ryzen 5 2500U with Radeon Vega Mobile Gfx  , Node v24.15.0)
+Elección: 5000 mesas, 500000 votantes, 50000 votos (0 rechazados)
+
+┌─────────┬───────────────────────────────────────────────────────┬───────┬────────────┬─────────────────────┐
+│ (index) │ fase                                                  │ ms    │ porSegundo │ unidades            │
+├─────────┼───────────────────────────────────────────────────────┼───────┼────────────┼─────────────────────┤
+│ 0       │ 'Importar estructura'                                 │ 122   │ 40923      │ '5000 mesas'        │
+│ 1       │ 'Importar padrón'                                     │ 54097 │ 9243       │ '500000 votantes'   │
+│ 2       │ 'Asignar un jurado por mesa'                          │ 25733 │ 194        │ '5000 asignaciones' │
+│ 3       │ 'Revisar e iniciar'                                   │ 1062  │            │                     │
+│ 4       │ 'Votos presenciales (Facade, 1 transacción por voto)' │ 96641 │ 517        │ '50000 votos'       │
+│ 5       │ 'Cerrar todas las mesas'                              │ 8794  │ 569        │ '5000 mesas'        │
+│ 6       │ 'Escrutinio (Composite + actas + foto)'               │ 712   │            │                     │
+│ 7       │ 'Consulta de resultados (Proxy, primera)'             │ 35    │            │                     │
+│ 8       │ 'Consulta de resultados (Proxy, en caché)'            │ 12    │            │                     │
+│ 9       │ 'Verificar cadena de auditoría'                       │ 1828  │            │                     │
+│ 10      │ 'Página del padrón (50, con filtro de participación)' │ 730   │            │                     │
+└─────────┴───────────────────────────────────────────────────────┴───────┴────────────┴─────────────────────┘
+Escrutinio consistente: true · total escrutado: 50000 · entradas de auditoría: 60024 (íntegra: true)
+Tamaño de la base: 96.1 MiB
