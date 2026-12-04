@@ -1,25 +1,31 @@
 /**
- * Identidad SIMULADA para la demostracion: el rol llega en cabeceras.
- * NO es autenticacion real; en produccion deberia ser una sesion o un token
- * firmado verificado en el servidor.
+ * Identidad de quien hace la petición. La decide el SERVIDOR a partir de la
+ * sesión de operador; sin sesión, la persona es un votante anónimo. Las
+ * antiguas cabeceras x-rol / x-usuario se rechazan.
  */
 const { HttpError } = require('./http-utils');
 
-const ROLES = ['VOTANTE', 'JURADO', 'AUDITOR', 'ADMIN_ELECTORAL'];
+const ANONIMO = Object.freeze({ operadorId: null, usuario: null, adminPlataforma: false, sesion: null });
 
-function leerIdentidad(req) {
-  const rol = req.headers['x-rol'] || 'VOTANTE';
-  if (!ROLES.includes(rol)) throw new HttpError(400, `Rol desconocido: ${String(rol).slice(0, 30)}`, 'ROL_INVALIDO');
-  const usuario = String(req.headers['x-usuario'] || 'anonimo')
-    .replace(/[^\p{L}\p{N} ._@-]/gu, '')
-    .slice(0, 40) || 'anonimo';
-  return { usuario, rol };
-}
-
-function exigirRol(identidad, permitidos, accion) {
-  if (!permitidos.includes(identidad.rol)) {
-    throw new HttpError(403, `El rol ${identidad.rol} no puede ${accion}`, 'ROL_NO_AUTORIZADO');
+function leerIdentidad(req, sesiones) {
+  if (req.headers['x-rol'] !== undefined || req.headers['x-usuario'] !== undefined) {
+    throw new HttpError(400, 'Las cabeceras x-rol y x-usuario no se admiten: inicia sesión como operador', 'CABECERA_NO_ADMITIDA');
   }
+  const { sesion, invalida } = sesiones.deLaPeticion(req);
+  if (!sesion) return { ...ANONIMO, sesionInvalida: invalida };
+  return { operadorId: sesion.operadorId, usuario: sesion.usuario, nombre: sesion.nombre, adminPlataforma: sesion.adminPlataforma, debeCambiarContrasena: sesion.debeCambiarContrasena, sesion };
 }
 
-module.exports = { ROLES, leerIdentidad, exigirRol };
+/** Exige sesión de operador (401 si venció, para que la interfaz pida iniciar sesión). */
+function exigirOperador(identidad) {
+  if (identidad.operadorId) return;
+  if (identidad.sesionInvalida) throw new HttpError(401, 'La sesión no es válida o ha expirado', 'SESION_INVALIDA');
+  throw new HttpError(401, 'Esta operación requiere iniciar sesión como operador', 'SESION_REQUERIDA');
+}
+
+function exigirAdminPlataforma(identidad) {
+  exigirOperador(identidad);
+  if (!identidad.adminPlataforma) throw new HttpError(403, 'Solo el administrador de la plataforma puede hacer esto', 'OPERACION_NO_PERMITIDA');
+}
+
+module.exports = { ANONIMO, leerIdentidad, exigirOperador, exigirAdminPlataforma };

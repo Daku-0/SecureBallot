@@ -1,343 +1,171 @@
 import { describe, test, expect } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../src/App.jsx';
 import Rayitas from '../src/componentes/Rayitas.jsx';
-import { crearApi } from '../src/api.js';
-import { simularApi, ESTADO, tarjetonDe, ARBOL } from './ayudas.js';
+import { crearCliente } from '../src/api/cliente.js';
+import { parsearCsv } from '../src/utilidades/archivos.js';
+import { mensajeDeRechazo } from '../src/api/rechazos-voto.js';
+import { simularApi, ANONIMA, sesionDe, ok, ELECCION, TARJETON } from './ayudas.js';
 
-const rutasBase = () => ({
-  'GET /api/estado': { json: ESTADO },
-  'GET /api/tarjeton': ({ url }) => ({ json: tarjetonDe(decodeURIComponent(url.split('mesa=')[1])) }),
-});
-
-async function cambiarRol(usuario, etiqueta) {
-  await usuario.selectOptions(screen.getByLabelText('Rol'), etiqueta);
+function abrir(ruta) {
+  window.history.pushState({}, '', ruta);
+  return render(<App />);
 }
+const conSesion = (sesion, extra = {}) => ({ 'GET /api/sesion': { json: sesion }, ...extra });
 
-describe('App', () => {
-  test('muestra la marca, las cuatro secciones y navega entre ellas', async () => {
-    simularApi(rutasBase());
-    const usuario = userEvent.setup();
-    render(<App />);
-
-    expect(screen.getByRole('link', { name: /SecureBallot/ })).toBeInTheDocument();
-    for (const nombre of ['Votar', 'Resultados', 'Panel electoral', 'Auditoría']) {
-      expect(screen.getByRole('button', { name: nombre })).toBeInTheDocument();
-    }
-    expect(screen.getByRole('button', { name: 'Votar' })).toHaveAttribute('aria-current', 'page');
-
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    expect(screen.getByRole('heading', { name: 'Resultados' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Resultados' })).toHaveAttribute('aria-current', 'page');
+describe('Entorno público', () => {
+  test('la portada muestra las elecciones que reciben votos (datos reales del servidor)', async () => {
+    simularApi(conSesion(ANONIMA, { 'GET /api/publico/elecciones': ok({ elecciones: [{ ...ELECCION, estado: 'EN_CURSO' }, { ...ELECCION, id: 8, nombre: 'Otra', estado: 'PUBLICADA' }] }) }));
+    abrir('/votar');
+    expect(await screen.findByText('1 elección recibiendo votos')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Consejo Estudiantil' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Otra' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Votar en línea/ })).toHaveAttribute('href', '/votar/7');
   });
 
-  test('envia el rol y el usuario de la credencial en cada peticion', async () => {
-    const llamadas = simularApi(rutasBase());
-    const usuario = userEvent.setup();
-    render(<App />);
-    await screen.findByText('Ana Pérez');
-    await cambiarRol(usuario, 'Jurado de mesa');
-    await waitFor(() => expect(llamadas.at(-1).cabeceras['x-rol']).toBe('JURADO'));
-    expect(llamadas.at(-1).cabeceras['x-usuario']).toBe('demo');
-  });
-});
-
-describe('Votar', () => {
-  test('el votante no puede habilitar un voto presencial: se le explica que lo autoriza el jurado', async () => {
-    simularApi(rutasBase());
-    render(<App />);
-    expect(await screen.findByText(/lo habilita el jurado de la mesa/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Revisar voto' })).toBeDisabled();
-  });
-
-  test('flujo presencial con jurado: marcar, revisar, confirmar y recibir el comprobante', async () => {
-    const llamadas = simularApi({
-      ...rutasBase(),
-      'POST /api/votos': { status: 201, json: { exito: true, datos: { idVotoAnonimo: 'abc-123', comprobante: { canal: 'presencial', formato: 'digital', contenido: 'Comprobante de la mesa 1' } } } },
-    });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Jurado de mesa');
-    await screen.findByText('Ana Pérez');
-
-    await usuario.type(screen.getByLabelText('Documento de identidad'), '1098765432');
-    expect(screen.getByRole('button', { name: 'Revisar voto' })).toBeDisabled(); // falta marcar
-    await usuario.click(screen.getByRole('radio', { name: /Ana Pérez/ }));
-    await usuario.click(screen.getByRole('button', { name: 'Revisar voto' }));
-
-    const confirmacion = screen.getByRole('group', { name: 'Confirmar voto' });
-    expect(within(confirmacion).getByText('Ana Pérez')).toBeInTheDocument();
-    expect(confirmacion).toHaveTextContent('no se puede deshacer');
-    expect(llamadas.some((l) => l.metodo === 'POST')).toBe(false); // todavia no se envio nada
-
-    await usuario.click(screen.getByRole('button', { name: 'Depositar voto' }));
-    expect(await screen.findByText('Tu voto quedó registrado')).toBeInTheDocument();
-    expect(screen.getByText('abc-123')).toBeInTheDocument();
-
-    const envio = llamadas.find((l) => l.metodo === 'POST');
-    expect(envio.cuerpo).toMatchObject({ canal: 'presencial', documento: '1098765432', candidato: 'Ana Pérez', mesa: 'Mesa 1' });
+  test('voto virtual: pide el código (sin verlo en la respuesta), vota por id de opción y muestra el comprobante', async () => {
+    const llamadas = simularApi(conSesion(ANONIMA, {
+      'GET /api/publico/elecciones/7': ok({ ...ELECCION, estado: 'EN_CURSO', urnaVirtual: { id: 9, abierta: true } }),
+      'GET /api/elecciones/7/tarjeton': ok({ ...TARJETON, mesa: 'Urna virtual', mesaId: 9 }),
+      'POST /api/elecciones/7/otp': ok({ venceEnMinutos: 5 }, 'Si el documento está habilitado, se envió un código'),
+      'POST /api/elecciones/7/votos': { status: 201, json: { exito: true, datos: { comprobante: 'ABCD-EFGH', canal: 'VIRTUAL' } } },
+    }));
+    const u = userEvent.setup();
+    abrir('/votar/7');
+    await u.type(await screen.findByLabelText('Documento de identidad'), '1003');
+    await u.click(screen.getByRole('button', { name: 'Enviar código' }));
+    expect(await screen.findByRole('link', { name: 'teléfono simulado' })).toHaveAttribute('href', '/telefono');
+    await u.type(screen.getByLabelText('Código de verificación'), '123456');
+    await u.click(await screen.findByLabelText(/Luis Gómez/));
+    await u.click(screen.getByRole('button', { name: 'Revisar voto' }));
+    expect(screen.getByText(/Vas a depositar el voto por/)).toHaveTextContent('Luis Gómez');
+    await u.click(screen.getByRole('button', { name: 'Depositar voto' }));
+    expect(await screen.findByText('ABCD-EFGH')).toBeInTheDocument();
+    expect(screen.queryByText(/Luis Gómez/)).not.toBeInTheDocument();
+    expect(llamadas.find((l) => l.ruta === '/api/elecciones/7/votos').cuerpo).toMatchObject({ canal: 'virtual', documento: '1003', opcion: '12', otp: '123456' });
   });
 
-  test('se puede votar en blanco', async () => {
-    simularApi(rutasBase());
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Jurado de mesa');
-    await screen.findByText('Ana Pérez');
-    await usuario.type(screen.getByLabelText('Documento de identidad'), '1098765432');
-    await usuario.click(screen.getByRole('radio', { name: /Voto en blanco/ }));
-    expect(screen.getByRole('button', { name: 'Revisar voto' })).toBeEnabled();
+  test('el teléfono simulado muestra los SMS del número indicado', async () => {
+    simularApi(conSesion(ANONIMA, { 'GET /api/sms-simulado': ok({ mensajes: [{ texto: 'Tu codigo es 452498', recibido: '2026-12-04T12:00:00Z' }] }) }));
+    const u = userEvent.setup();
+    abrir('/telefono');
+    await u.type(screen.getByLabelText('Teléfono'), '+573001110003');
+    await u.click(screen.getByRole('button', { name: 'Ver mensajes' }));
+    expect(await screen.findByText('Tu codigo es 452498')).toBeInTheDocument();
   });
 
-  test('un voto rechazado muestra el motivo y vuelve al formulario', async () => {
-    simularApi({ ...rutasBase(), 'POST /api/votos': { status: 422, json: { exito: false, mensaje: 'El votante ya emitio su voto' } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Jurado de mesa');
-    await screen.findByText('Ana Pérez');
-    await usuario.type(screen.getByLabelText('Documento de identidad'), '1098765432');
-    await usuario.click(screen.getByRole('radio', { name: /Luis Gómez/ }));
-    await usuario.click(screen.getByRole('button', { name: 'Revisar voto' }));
-    await usuario.click(screen.getByRole('button', { name: 'Depositar voto' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('El votante ya emitio su voto');
-    expect(screen.getByRole('button', { name: 'Revisar voto' })).toBeInTheDocument();
-  });
-
-  test('voto virtual: pide el codigo, muestra el SMS de demostracion y envia la urna virtual', async () => {
-    const llamadas = simularApi({
-      ...rutasBase(),
-      'POST /api/otp': { json: { exito: true, datos: { demoSms: '[SMS -> ***432] Tu codigo es 482913' } } },
-      'POST /api/votos': { status: 201, json: { exito: true, datos: { idVotoAnonimo: 'v-1', comprobante: { canal: 'virtual', contenido: 'Voto remoto' } } } },
-    });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('radio', { name: 'Virtual' }));
-    await screen.findByText('Ana Pérez');
-
-    const documento = screen.getByLabelText('Documento de identidad');
-    expect(screen.getByRole('button', { name: 'Enviar código' })).toBeDisabled();
-    await usuario.type(documento, '1012345678');
-    await usuario.click(screen.getByRole('button', { name: 'Enviar código' }));
-    expect(await screen.findByText(/Tu codigo es 482913/)).toBeInTheDocument();
-
-    await usuario.type(screen.getByLabelText('Código de verificación'), '482913');
-    await usuario.click(screen.getByRole('radio', { name: /Luis Gómez/ }));
-    await usuario.click(screen.getByRole('button', { name: 'Revisar voto' }));
-    await usuario.click(screen.getByRole('button', { name: 'Depositar voto' }));
-
-    expect(await screen.findByText('Tu voto quedó registrado')).toBeInTheDocument();
-    const envio = llamadas.find((l) => l.ruta === '/api/votos');
-    expect(envio.cuerpo).toMatchObject({ canal: 'virtual', otp: '482913', candidato: 'Luis Gómez' });
-    expect(envio.cuerpo.mesa).toBeUndefined(); // la urna virtual la fija el servidor
-    expect(envio.cuerpo.dispositivoId).toEqual(expect.any(String));
-  });
-
-  test('el documento solo admite digitos', async () => {
-    simularApi(rutasBase());
-    const usuario = userEvent.setup();
-    render(<App />);
-    const campo = screen.getByLabelText('Documento de identidad');
-    await usuario.type(campo, '12ab34-56');
-    expect(campo).toHaveValue('123456');
+  test('verificación de comprobante', async () => {
+    simularApi(conSesion(ANONIMA, { 'GET /api/comprobantes/XREX-1': ok({ existe: true, eleccion: 'Consejo', mesa: 'Urna virtual' }) }));
+    const u = userEvent.setup();
+    abrir('/comprobante');
+    await u.type(screen.getByLabelText('Código del comprobante'), 'XREX-1');
+    await u.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByText(/Comprobante válido/)).toHaveTextContent('Urna virtual');
   });
 });
 
-describe('Resultados', () => {
-  test('un rol sin permiso ve el motivo y como resolverlo', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/resultados': { status: 403, json: { exito: false, codigo: 'ROL_NO_AUTORIZADO', mensaje: 'El rol VOTANTE no puede consultar resultados' } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-    const alerta = await screen.findByRole('alert');
-    expect(alerta).toHaveTextContent('no puede consultar resultados');
-    expect(alerta).toHaveTextContent('Cambia a Auditor o Administrador electoral');
+describe('Operadores', () => {
+  test('con contraseña temporal solo se puede cambiarla', async () => {
+    simularApi(conSesion(sesionDe('admin', { adminPlataforma: true, debeCambiarContrasena: true })));
+    abrir('/elecciones');
+    expect(await screen.findByRole('heading', { name: 'Cambia tu contraseña temporal' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Elecciones' })).not.toBeInTheDocument();
   });
 
-  test('con la eleccion abierta se indica que hay que esperar al cierre de las mesas', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/resultados': { status: 403, json: { exito: false, codigo: 'ELECCION_ABIERTA', mensaje: 'Los resultados no estan disponibles mientras la eleccion siga abierta' } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('todas las mesas estén cerradas');
+  test('el administrador de la plataforma crea una elección y va a su configuración', async () => {
+    const llamadas = simularApi(conSesion(sesionDe('admin', { adminPlataforma: true }), {
+      'GET /api/elecciones': ok({ elecciones: [] }),
+      'POST /api/elecciones': { status: 201, json: { exito: true, datos: { id: 7 } } },
+      'GET /api/elecciones/7': ok({ ...ELECCION, accionesPermitidas: ['editarConfiguracion'] }),
+    }));
+    const u = userEvent.setup();
+    abrir('/elecciones');
+    await u.click(await screen.findByRole('button', { name: 'Nueva elección' }));
+    await u.type(screen.getByLabelText('Nombre'), 'Consejo Estudiantil');
+    await u.click(screen.getByRole('button', { name: 'Crear en borrador' }));
+    expect(await screen.findByRole('heading', { name: 'Datos generales' })).toBeInTheDocument();
+    expect(llamadas.find((l) => l.metodo === 'POST' && l.ruta === '/api/elecciones').cuerpo).toMatchObject({ nombre: 'Consejo Estudiantil', modalidad: 'MIXTA' });
+    expect(llamadas.find((l) => l.metodo === 'POST').cabeceras['X-CSRF-Token']).toBe('token-csrf');
   });
 
-  test('muestra el conteo con rayitas, el mas votado y el voto en blanco', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/resultados': { json: { exito: true, datos: { totalVotos: 6, totalMesas: 3, ganador: 'Ana Pérez', votosPorCandidato: { 'Ana Pérez': 4, 'Luis Gómez': 1, VOTO_BLANCO: 1 } } } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-
-    expect(await screen.findByText('Más votado')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: '4 votos' })).toBeInTheDocument();
-    expect(screen.getByText('Voto en blanco')).toBeInTheDocument();
-    expect(screen.getByText('66,7 %')).toBeInTheDocument();
+  test('las secciones de una elección dependen del rol EN esa elección', async () => {
+    simularApi(conSesion(sesionDe('ana'), { 'GET /api/elecciones/7': ok({ ...ELECCION, estado: 'EN_CURSO', misRoles: ['JURADO'], misMesas: [{ id: 2, nombre: 'Mesa 1', estado: 'ABIERTA' }], accionesPermitidas: ['votarPresencial', 'cerrarMesa'] }) }));
+    abrir('/elecciones/7/mi-mesa');
+    const pestanas = await screen.findByRole('navigation', { name: 'Secciones de la elección' });
+    expect(within(pestanas).getAllByRole('link').map((a) => a.textContent)).toEqual(['Resumen', 'Mi mesa']);
+    expect(screen.getByRole('link', { name: 'Habilitar voto' })).toHaveAttribute('href', '/elecciones/7/votar?mesa=2');
   });
 
-  test('al cambiar de credencial se descartan los resultados anteriores', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/resultados': { json: { exito: true, datos: { totalVotos: 2, totalMesas: 3, ganador: 'Ana Pérez', votosPorCandidato: { 'Ana Pérez': 2 } } } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-    await screen.findByText('Más votado');
-    await cambiarRol(usuario, 'Votante');
-    expect(screen.queryByText('Más votado')).not.toBeInTheDocument();
+  test('con la elección iniciada, los candidatos se muestran sin controles de edición', async () => {
+    simularApi(conSesion(sesionDe('admin', { adminPlataforma: true }), {
+      'GET /api/elecciones/7': ok({ ...ELECCION, estado: 'EN_CURSO', accionesPermitidas: ['gestionarPersonal', 'cerrarEleccion'] }),
+      'GET /api/elecciones/7/candidatos': ok({ candidatos: [{ id: 11, posicion: 1, nombre: 'Ana Pérez', lista: 'Verde', descripcion: '', estado: 'ACTIVA' }] }),
+    }));
+    abrir('/elecciones/7/candidatos');
+    expect(await screen.findByText(/los candidatos y el tarjetón están protegidos/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Registrar candidato' })).not.toBeInTheDocument();
   });
 
-  test('genera el reporte con las opciones elegidas', async () => {
-    const llamadas = simularApi({
-      ...rutasBase(),
-      'GET /api/resultados': { json: { exito: true, datos: { totalVotos: 1, totalMesas: 3, ganador: 'Ana Pérez', votosPorCandidato: { 'Ana Pérez': 1 } } } },
-      'POST /api/reporte': { json: { exito: true, datos: { texto: 'RESULTADOS: prueba\nTotal de votos: 1', descripcion: 'Resultados de "prueba" + Firma de Delegado' } } },
-    });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-    await screen.findByText('Reporte oficial');
-
-    await usuario.type(screen.getByLabelText(/Firmante/), 'Delegado');
-    await usuario.type(screen.getByLabelText('Observaciones (una por línea)'), 'Sin novedades{enter}Mesa 2 recontada');
-    await usuario.click(screen.getByRole('button', { name: 'Generar reporte' }));
-
-    expect(await screen.findByLabelText('Texto del reporte')).toHaveTextContent('Total de votos: 1');
-    const envio = llamadas.find((l) => l.ruta === '/api/reporte');
-    expect(envio.cuerpo).toMatchObject({ encabezado: true, firmante: 'Delegado', observaciones: ['Sin novedades', 'Mesa 2 recontada'] });
+  test('resumen: muestra la revisión y solo las transiciones que el servidor permite', async () => {
+    const llamadas = simularApi(conSesion(sesionDe('admin', { adminPlataforma: true }), {
+      'GET /api/elecciones/7': ok({ ...ELECCION, revision: { errores: ['No hay candidatos u opciones activas en el tarjetón.'], advertencias: [], lista: false }, accionesPermitidas: ['marcarConfigurada', 'cancelar', 'duplicar'] }),
+      'POST /api/elecciones/7/configurar': { status: 409, json: { exito: false, codigo: 'CONFIGURACION_INCOMPLETA', mensaje: 'La configuración tiene problemas' } },
+    }));
+    const u = userEvent.setup();
+    abrir('/elecciones/7');
+    expect(await screen.findByText('No hay candidatos u opciones activas en el tarjetón.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Iniciar la elección' })).not.toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Marcar como configurada' }));
+    expect(await screen.findByText('La configuración tiene problemas')).toBeInTheDocument();
+    expect(llamadas.some((l) => l.ruta === '/api/elecciones/7/configurar')).toBe(true);
   });
 
-  test('solo el administrador ve la opcion de avisar resultados', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/resultados': { json: { exito: true, datos: { totalVotos: 1, totalMesas: 3, ganador: 'Ana Pérez', votosPorCandidato: { 'Ana Pérez': 1 } } } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Resultados' }));
-    await usuario.click(screen.getByRole('button', { name: 'Consultar resultados' }));
-    await screen.findByText('Reporte oficial');
-    expect(screen.queryByText('Avisar resultados')).not.toBeInTheDocument();
-  });
-});
-
-describe('Panel electoral', () => {
-  const rutasPanel = () => ({
-    ...rutasBase(),
-    'GET /api/jerarquia': { json: ARBOL },
-    'GET /api/estado': { json: { ...ESTADO, totalMesas: 2, mesasCerradas: 1 } },
-  });
-
-  test('dibuja la jerarquia y el avance de cierre', async () => {
-    simularApi(rutasPanel());
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('button', { name: 'Panel electoral' }));
-    expect(await screen.findByText('Puesto Centro')).toBeInTheDocument();
-    expect(screen.getByText(/1 de 2 mesas cerradas/)).toBeInTheDocument();
-    expect(screen.getByText('Cerrada')).toBeInTheDocument();
-    expect(screen.getByText('Abierta')).toBeInTheDocument();
+  test('padrón: la importación pasa por la vista previa del servidor antes de confirmar', async () => {
+    const llamadas = simularApi(conSesion(sesionDe('admin', { adminPlataforma: true }), {
+      'GET /api/elecciones/7': ok({ ...ELECCION, accionesPermitidas: ['editarPadron', 'consultarPadron'] }),
+      'GET /api/elecciones/7/votantes': ok({ total: 0, pagina: 1, tamano: 50, votantes: [] }),
+      'GET /api/elecciones/7/mesas': ok({ mesas: [] }),
+      'POST /api/elecciones/7/votantes-importar': ({ cuerpo }) => ok(cuerpo.confirmar
+        ? { total: 2, nuevos: 1, actualizar: 0, omitir: 0, errores: 1, filasConError: [], muestra: [], confirmada: true }
+        : { total: 2, nuevos: 1, actualizar: 0, omitir: 0, errores: 1, filasConError: [{ fila: 2, documento: 'x', nombre: 'Mal', errores: ['Documento: 4 a 20 letras'] }], muestra: [], confirmada: false }),
+    }));
+    const u = userEvent.setup();
+    abrir('/elecciones/7/padron');
+    const archivo = new File(['documento,nombre,telefono\n1001,María Rojas,+573001110001\nx,Mal,\n'], 'padron.csv', { type: 'text/csv' });
+    await u.upload(await screen.findByLabelText('Archivo del padrón'), archivo);
+    expect(await screen.findByText('Documento: 4 a 20 letras')).toBeInTheDocument();
+    const confirmar = screen.getByRole('button', { name: 'Confirmar importación' });
+    expect(confirmar).toBeDisabled();
+    await u.click(screen.getByLabelText(/omitir las 1 con errores/));
+    await u.click(confirmar);
+    await waitFor(() => expect(llamadas.filter((l) => l.ruta === '/api/elecciones/7/votantes-importar').at(-1).cuerpo).toMatchObject({ confirmar: true, omitirErrores: true }));
+    expect(llamadas[llamadas.findIndex((l) => l.ruta === '/api/elecciones/7/votantes-importar')].cuerpo.filas[0]).toEqual({ documento: '1001', nombre: 'María Rojas', telefono: '+573001110001' });
   });
 
-  test('un votante no ve botones para cerrar mesas', async () => {
-    simularApi(rutasPanel());
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('button', { name: 'Panel electoral' }));
-    await screen.findByText('Puesto Centro');
-    expect(screen.queryByRole('button', { name: /Cerrar Mesa/ })).not.toBeInTheDocument();
-  });
-
-  test('el jurado cierra una mesa abierta y el panel se recarga', async () => {
-    const llamadas = simularApi({ ...rutasPanel(), 'POST /api/mesas/Mesa%201/cerrar': { json: { exito: true, mensaje: 'Mesa "Mesa 1" cerrada' } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Jurado de mesa');
-    await usuario.click(screen.getByRole('button', { name: 'Panel electoral' }));
-    await usuario.click(await screen.findByRole('button', { name: 'Cerrar Mesa 1' }));
-    await waitFor(() => expect(llamadas.some((l) => l.metodo === 'POST' && l.ruta === '/api/mesas/Mesa%201/cerrar')).toBe(true));
-    expect(screen.queryByRole('button', { name: 'Cerrar Mesa 2' })).not.toBeInTheDocument(); // ya estaba cerrada
-  });
-
-  test('reiniciar pide confirmacion y es solo del administrador', async () => {
-    const llamadas = simularApi({ ...rutasPanel(), 'POST /api/reiniciar': { json: { exito: true } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('button', { name: 'Panel electoral' }));
-    await screen.findByText('Puesto Centro');
-    expect(screen.queryByRole('button', { name: 'Reiniciar elección' })).not.toBeInTheDocument();
-
-    await cambiarRol(usuario, 'Administrador electoral');
-    await usuario.click(await screen.findByRole('button', { name: 'Reiniciar elección' }));
-    expect(llamadas.some((l) => l.ruta === '/api/reiniciar')).toBe(false); // todavia no
-    await usuario.click(screen.getByRole('button', { name: 'Sí, reiniciar' }));
-    await waitFor(() => expect(llamadas.some((l) => l.ruta === '/api/reiniciar')).toBe(true));
+  test('una vista de operadores sin sesión pide iniciar sesión', async () => {
+    simularApi(conSesion(ANONIMA));
+    abrir('/elecciones');
+    expect(await screen.findByText(/Debes iniciar sesión como operador/)).toBeInTheDocument();
   });
 });
 
-describe('Auditoría', () => {
-  const entrada = (extra = {}) => ({ timestamp: '2026-10-24T10:00:00.000Z', nivel: 'INFO', mensaje: 'Evento', contexto: { documento: '***432' }, hash: 'a'.repeat(64), hashAnterior: '0'.repeat(64), ...extra });
-
-  test('muestra que la cadena es integra y lista los eventos', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/auditoria': { json: { exito: true, datos: { integra: true, total: 12, entradas: [entrada({ mensaje: 'Verificacion de identidad de votante' })] } } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Auditoría' }));
-    expect(await screen.findByText('Cadena íntegra')).toBeInTheDocument();
-    expect(screen.getByText('Verificacion de identidad de votante')).toBeInTheDocument();
-    expect(screen.getByText('documento: ***432')).toBeInTheDocument();
+describe('Utilidades', () => {
+  test('CSV con punto y coma, comillas y saltos de línea entre comillas', () => {
+    expect(parsearCsv('a;b\n"x;1";"línea\nnueva"\n')).toEqual([['a', 'b'], ['x;1', 'línea\nnueva']]);
   });
-
-  test('si la cadena fue alterada lo senala sin ambiguedad', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/auditoria': { json: { exito: true, datos: { integra: false, total: 3, entradas: [entrada()] } } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await cambiarRol(usuario, 'Auditor');
-    await usuario.click(screen.getByRole('button', { name: 'Auditoría' }));
-    expect(await screen.findByText('Cadena alterada')).toBeInTheDocument();
-  });
-
-  test('sin permiso se explica que credencial usar', async () => {
-    simularApi({ ...rutasBase(), 'GET /api/auditoria': { status: 403, json: { exito: false, mensaje: 'El rol VOTANTE no puede consultar la auditoria' } } });
-    const usuario = userEvent.setup();
-    render(<App />);
-    await usuario.click(screen.getByRole('button', { name: 'Auditoría' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Cambia la credencial a Auditor');
-  });
-});
-
-describe('Rayitas y cliente de la API', () => {
-  test('cuatro rayas y una cruzada por cada cinco votos', () => {
+  test('rayitas: cuatro y una cruzada por cada cinco votos', () => {
     const { container } = render(<Rayitas votos={7} />);
-    expect(container.querySelectorAll('svg.grupo')).toHaveLength(2);
-    expect(container.querySelectorAll('line')).toHaveLength(7); // 4 + cruzada, y 2 del grupo incompleto
-    expect(screen.getByRole('img', { name: '7 votos' })).toBeInTheDocument();
+    const grupos = container.querySelectorAll('svg.grupo');
+    expect(grupos).toHaveLength(2);
+    expect(grupos[0].querySelectorAll('line')).toHaveLength(5);
   });
-
-  test('cero votos no dibuja nada y cinco votos dibujan exactamente una cruzada', () => {
-    const { container, rerender } = render(<Rayitas votos={0} />);
-    expect(container.querySelectorAll('line')).toHaveLength(0);
-    rerender(<Rayitas votos={5} />);
-    expect(container.querySelectorAll('line')).toHaveLength(5);
+  test('rechazos virtuales de padrón y código dan el mismo mensaje', () => {
+    expect(mensajeDeRechazo('Autenticacion fallida (otp)', 'virtual')).toBe(mensajeDeRechazo('El documento no esta habilitado en el padron', 'virtual'));
   });
-
-  test('un fallo de red se traduce en un mensaje claro, sin lanzar excepciones', async () => {
-    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
-    const r = await crearApi({ rol: 'VOTANTE', usuario: 'x' }).get('/api/estado');
-    expect(r.ok).toBe(false);
-    expect(r.status).toBe(0);
-    expect(r.datos.mensaje).toMatch(/No se pudo conectar/);
-  });
-
-  test('descarta del nombre de usuario los caracteres que romperian la cabecera HTTP', async () => {
-    const llamadas = simularApi({ 'GET /api/estado': { json: {} } });
-    await crearApi({ rol: 'VOTANTE', usuario: 'Ana 😀 Pérez' }).get('/api/estado');
-    expect(llamadas[0].cabeceras['x-usuario']).toBe('Ana  Pérez');
+  test('un fallo de red se traduce en SIN_CONEXION', async () => {
+    globalThis.fetch = async () => { throw new Error('red caída'); };
+    expect(await crearCliente().get('/api/x')).toMatchObject({ ok: false, status: 0, codigo: 'SIN_CONEXION' });
   });
 });

@@ -1,0 +1,112 @@
+@startuml
+' Patrón State aplicado al ciclo de vida de la elección (implementación real:
+' backend/dominio/estados-eleccion.js y backend/dominio/ciclo-vida-eleccion.js)
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+title Patrón State: ciclo de vida de la elección en SecureBallot
+
+class CicloVidaEleccion <<Context>> {
+  + eleccion : object
+  + estado : EstadoEleccion
+  + operaciones(roles) : string[]
+  + esEditable() : boolean
+  + recibeVotos() : boolean
+  + transitar(operacion, {bd, auditoria, evento, contexto, nivel}) : EstadoEleccion
+}
+
+abstract class EstadoEleccion <<State>> {
+  + clave : string
+  + nombre : string
+  + transiciones() : Map<operacion, estado>
+  + operaciones(roles, eleccion) : string[]
+  + esEditable() : boolean
+  + recibeVotos() : boolean
+  + enListadoPublico() : boolean
+  + visibleAlPublico() : boolean
+  + faseConResultados() : boolean
+  + resultadosPublicos() : boolean
+  + admitePersonal() : boolean
+  + alModificarConfiguracion() : string | null
+  + siguiente(operacion) : EstadoEleccion
+  + admite(operacion) : boolean
+}
+
+class EstadoBorrador <<ConcreteState>> {
+  configurar → CONFIGURADA
+  cancelar → CANCELADA
+}
+class EstadoConfigurada <<ConcreteState>> {
+  volverABorrador → BORRADOR
+  iniciar → EN_CURSO
+  cancelar → CANCELADA
+  alModificarConfiguracion() = volverABorrador
+}
+class EstadoEnCurso <<ConcreteState>> {
+  cerrar → CERRADA
+  cancelar → CANCELADA
+  recibeVotos() = true
+}
+class EstadoCerrada <<ConcreteState>> {
+  escrutar → EN_ESCRUTINIO
+  cancelar → CANCELADA
+}
+class EstadoEnEscrutinio <<ConcreteState>> {
+  publicar → PUBLICADA
+  faseConResultados() = true
+}
+class EstadoPublicada <<ConcreteState>> {
+  archivar → ARCHIVADA
+  resultadosPublicos() = true
+}
+class EstadoCancelada <<ConcreteState>> {
+  archivar → ARCHIVADA
+}
+class EstadoArchivada <<ConcreteState>> {
+  (sin transiciones)
+  admitePersonal() = false
+}
+
+class "estadoDe(clave)" as Registro <<función>> {
+  una instancia por estado
+}
+
+class ServicioElecciones <<Client>> {
+  + marcarConfigurada() / volverABorrador()
+  + iniciar() / cerrar() / cerrarSiNoQuedanMesas()
+  + cancelar() / archivar()
+  + listarPublicas() / detallePublico()
+}
+class ServicioEscrutinio <<Client>> {
+  + iniciar() : escrutar
+  + publicar()
+  + resultados()
+}
+class "accionesPermitidas()" as Permisos <<permisos.js>>
+class "invalidarRevision() / exigirEditable()" as Comun <<comun.js>>
+class ServicioVotacion <<Client>>
+
+CicloVidaEleccion o--> EstadoEleccion : estado actual
+EstadoEleccion <|-- EstadoBorrador
+EstadoEleccion <|-- EstadoConfigurada
+EstadoEleccion <|-- EstadoEnCurso
+EstadoEleccion <|-- EstadoCerrada
+EstadoEleccion <|-- EstadoEnEscrutinio
+EstadoEleccion <|-- EstadoPublicada
+EstadoEleccion <|-- EstadoCancelada
+EstadoEleccion <|-- EstadoArchivada
+EstadoEleccion ..> Registro : siguiente() obtiene el destino
+CicloVidaEleccion ..> Registro
+
+ServicioElecciones --> CicloVidaEleccion : transitar()
+ServicioEscrutinio --> CicloVidaEleccion : transitar('escrutar' | 'publicar')
+Comun --> CicloVidaEleccion : alModificarConfiguracion()
+Permisos ..> EstadoEleccion : operaciones() + admitePersonal()
+ServicioVotacion ..> EstadoEleccion : recibeVotos() / esEditable()
+
+note bottom of CicloVidaEleccion
+  Único punto que cambia elecciones.estado.
+  La tabla «transiciones» y el trigger
+  elecciones_transicion de la base siguen
+  rechazando cualquier transición no permitida.
+end note
+@enduml

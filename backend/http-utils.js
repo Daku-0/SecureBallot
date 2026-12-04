@@ -11,9 +11,10 @@ const CABECERAS_SEGURAS = {
   'Cache-Control': 'no-store',
 };
 
-function enviarJson(res, status, cuerpo) {
+function enviarJson(res, status, cuerpo, cabecerasExtra = {}) {
   const texto = JSON.stringify(cuerpo);
   res.writeHead(status, {
+    ...cabecerasExtra,
     ...CABECERAS_SEGURAS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(texto),
@@ -21,7 +22,7 @@ function enviarJson(res, status, cuerpo) {
   res.end(texto);
 }
 
-function leerJson(req, limiteBytes = 16 * 1024) {
+function leerJson(req, limiteBytes = 64 * 1024) {
   return new Promise((resolver, rechazar) => {
     let total = 0;
     const partes = [];

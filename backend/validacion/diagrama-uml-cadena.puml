@@ -1,0 +1,118 @@
+@startuml
+' Patrón Chain of Responsibility aplicado a la validación previa del voto (implementación real:
+' backend/validacion/cadena-voto.js; cliente: backend/servicios/votacion.js)
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+title Patrón Chain of Responsibility: validación de la solicitud de voto en SecureBallot
+
+abstract class ValidadorVoto <<Handler>> {
+  - siguiente : ValidadorVoto
+  + establecerSiguiente(validador) : ValidadorVoto
+  + validar(solicitud) : SolicitudVoto
+  + pasarAlSiguiente(solicitud) : SolicitudVoto
+}
+
+class SolicitudVoto {
+  + bd
+  + eleccion : object
+  + reglas : object
+  + identidad : object
+  + entrada : object
+  + canal : string
+  + documento : string
+  + opcion : string
+  + mesa : object
+  + votante : object
+  + dispositivoId : string
+}
+
+class EleccionRecibeVotos <<ConcreteHandler>> {
+  409 VOTACION_NO_DISPONIBLE
+}
+class DentroDelHorario <<ConcreteHandler>> {
+  - ahora : () => number
+  409 FUERA_DE_HORARIO
+}
+class CanalValido <<ConcreteHandler>> {
+  normaliza canal
+  400 CANAL_INVALIDO
+}
+class DocumentoValido <<ConcreteHandler>> {
+  normaliza documento
+  400 DOCUMENTO_INVALIDO
+}
+class OpcionEnTarjeton <<ConcreteHandler>> {
+  normaliza opción
+  400 CANDIDATO_INVALIDO
+}
+class CanalHabilitado <<ConcreteHandler>> {
+  - canal : PRESENCIAL | VIRTUAL
+  409 CANAL_NO_DISPONIBLE
+}
+class SesionDeOperador <<ConcreteHandler>> {
+  403 OPERACION_NO_PERMITIDA
+}
+class JuradoDeLaMesa <<ConcreteHandler>> {
+  carga mesa
+  400 DATOS_INVALIDOS
+  403 OPERACION_NO_PERMITIDA / MESA_NO_ASIGNADA
+}
+class MesaAsignadaSegunRegla <<ConcreteHandler>> {
+  carga votante
+  422 MESA_INCORRECTA
+}
+class DispositivoValido <<ConcreteHandler>> {
+  normaliza dispositivo
+  400 DISPOSITIVO_INVALIDO
+}
+
+class "armarCadena(...eslabones)" as Armar <<función>>
+class "cadenaVoto(canal)" as CadenaVoto <<función>> {
+  comunes + presencial | virtual
+}
+class "cadenaPedirCodigo()" as CadenaCodigo <<función>>
+
+class ServicioVotacion <<Client>> {
+  + votar(eleccionId, solicitud, identidad)
+  + pedirCodigo(eleccionId, documento)
+}
+class ProcesoVotacionFacade <<Facade (semana 9)>>
+class EstadoEleccion <<State>> {
+  + recibeVotos() : boolean
+}
+
+ValidadorVoto o--> "0..1" ValidadorVoto : siguiente
+ValidadorVoto <|-- EleccionRecibeVotos
+ValidadorVoto <|-- DentroDelHorario
+ValidadorVoto <|-- CanalValido
+ValidadorVoto <|-- DocumentoValido
+ValidadorVoto <|-- OpcionEnTarjeton
+ValidadorVoto <|-- CanalHabilitado
+ValidadorVoto <|-- SesionDeOperador
+ValidadorVoto <|-- JuradoDeLaMesa
+ValidadorVoto <|-- MesaAsignadaSegunRegla
+ValidadorVoto <|-- DispositivoValido
+ValidadorVoto ..> SolicitudVoto : valida y completa
+
+CadenaVoto ..> Armar
+CadenaCodigo ..> Armar
+ServicioVotacion ..> CadenaVoto : votar()
+ServicioVotacion ..> CadenaCodigo : pedirCodigo()
+ServicioVotacion --> ProcesoVotacionFacade : después de la cadena
+EleccionRecibeVotos ..> EstadoEleccion
+
+note right of CadenaVoto
+  Presencial: EleccionRecibeVotos → DentroDelHorario → CanalValido →
+  DocumentoValido → OpcionEnTarjeton → CanalHabilitado(PRESENCIAL) →
+  SesionDeOperador → JuradoDeLaMesa → MesaAsignadaSegunRegla
+  Virtual: los 5 comunes → CanalHabilitado(VIRTUAL) → DispositivoValido
+  Pedir código: CanalHabilitado(VIRTUAL) → EleccionRecibeVotos →
+  DentroDelHorario → DocumentoValido
+end note
+
+note bottom of ServicioVotacion
+  Fuera de la cadena: verificación del código de un solo uso,
+  elegibilidad silenciosa y emisión del código, Facade y
+  transacción del voto. Los eslabones no auditan ni persisten.
+end note
+@enduml

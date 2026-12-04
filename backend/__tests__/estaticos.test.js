@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { crearApp } = require('../app');
+const { abrirBaseDatos } = require('../bd/conexion');
 
 let servidor; let puerto; let base;
 
@@ -29,7 +30,7 @@ beforeAll(async () => {
   fs.writeFileSync(path.join(base, 'dist', 'assets', 'app-1.js'), 'console.log(1)');
   fs.writeFileSync(path.join(base, 'dist-secreto', 'clave.txt'), 'CONTENIDO-SECRETO');
   fs.writeFileSync(path.join(base, 'fuera.txt'), 'CONTENIDO-SECRETO');
-  const app = crearApp({ carpetaEstatica: path.join(base, 'dist') });
+  const app = crearApp({ carpetaEstatica: path.join(base, 'dist'), bd: abrirBaseDatos(':memory:') });
   servidor = app.servidor;
   await new Promise((r) => servidor.listen(0, '127.0.0.1', r));
   puerto = servidor.address().port;
@@ -74,7 +75,7 @@ describe('Archivos estaticos de la SPA', () => {
   });
 
   test('la API sigue funcionando junto a los estaticos', async () => {
-    const r = await pedir('/api/estado');
+    const r = await pedir('/api/publico/elecciones');
     expect(r.status).toBe(200);
   });
 });

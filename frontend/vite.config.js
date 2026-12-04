@@ -5,8 +5,11 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    // En desarrollo, las llamadas a /api se reenvian al backend (node backend/server.js)
-    proxy: { '/api': 'http://localhost:3001' },
+    // En desarrollo, las llamadas a /api se reenvian al backend (npm start, en la raiz).
+    // changeOrigin: false conserva el Host de la pagina (localhost:5173): el backend compara
+    // Origin con Host y asi acepta las peticiones que modifican sin SB_ORIGENES_PERMITIDOS.
+    // (La forma abreviada '/api': 'http://...' de Vite activa changeOrigin: true.)
+    proxy: { '/api': { target: 'http://localhost:3001', changeOrigin: false } },
   },
   test: {
     environment: 'jsdom',

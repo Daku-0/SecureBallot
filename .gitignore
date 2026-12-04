@@ -1,3 +1,6 @@
 node_modules/
 .env
 *.log
+# Datos: solo se publica la base de demostración; diarios -wal/-shm, copias y demás archivos quedan fuera
+datos/*
+!datos/secureballot.db
